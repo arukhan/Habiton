@@ -227,8 +227,13 @@ func TestRecoveryPostgres(t *testing.T) {
 			ID    string
 			Goals RecoveryGoals
 		}
-		if err := json.Unmarshal(res.Body.Bytes(), &recovery); err != nil || recovery.Goals.Micro.Amount != 3 || recovery.Goals.Step.Amount != 5 {
-			t.Fatalf("invalid repetition recovery response: %s", res.Body)
+		if err := json.Unmarshal(res.Body.Bytes(), &recovery); err != nil ||
+			recovery.Goals.Micro.Type != "repetitions" ||
+			recovery.Goals.Micro.Amount != 1 ||
+			recovery.Goals.Step.Type != "repetitions" ||
+			recovery.Goals.Step.Amount != 5 ||
+			recovery.Goals.Original.Amount != 10 {
+			t.Fatalf("invalid adaptive repetition recovery response: %s", res.Body)
 		}
 		call(http.MethodPost, "/recoveries/"+recovery.ID+"/accept", `{"confirmed":true}`, 200)
 		call(http.MethodPost, "/recoveries/"+recovery.ID+"/micro", `{"confirmed":true}`, 200)
