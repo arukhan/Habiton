@@ -166,7 +166,7 @@ func (a *App) completeHabit(c *gin.Context) {
 		fail(c, 409, "Finish your active recovery plan first")
 		return
 	}
-	previousStreak, err := fullStreakBefore(ctx, tx, c.Param("id"), today)
+	previousStreak, err := habitContinuityBefore(ctx, tx, c.Param("id"), today)
 	if err != nil {
 		fail(c, 500, "Could not calculate streak")
 		return
@@ -272,7 +272,7 @@ func (a *App) undoCompleteHabit(c *gin.Context) {
 	// Restore the actual continuous history before today's check-in.
 	// Subtracting one from the stored streak can leave a phantom streak
 	// after undoing a completion that followed a gap.
-	restoredStreak, err := fullStreakBefore(ctx, tx, habitID, today)
+	restoredStreak, err := habitContinuityBefore(ctx, tx, habitID, today)
 	if err != nil {
 		fail(c, 500, "Could not recalculate streak")
 		return

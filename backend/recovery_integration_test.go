@@ -155,15 +155,36 @@ func TestRecoveryPostgres(t *testing.T) {
 		t.Fatalf("invalid recovery response: %s", res.Body)
 	}
 	call(http.MethodPost, reportPath, string(reportBody), 409)
-	for _, step := range []string{"accept", "micro", "step", "original"} {
-		path := "/recoveries/" + plan.ID + "/" + step
-		call(http.MethodPost, path, `{"confirmed":true}`, 200)
-		call(http.MethodPost, path, `{"confirmed":true}`, 409)
+	// Stage 3 newly created recoveries use v2 rules: later scheduled dates
+	// are required, and the total reward is limited to 20 XP.
+	var version int
+	if err := db.QueryRow(ctx, `SELECT rules_version FROM recovery_sessions WHERE id=$1`, plan.ID).Scan(&version); err != nil || version != 2 {
+		t.Fatalf("new recovery rules_version=%d, err=%v", version, err)
 	}
+	call(http.MethodPost, "/recoveries/"+plan.ID+"/accept", `{"confirmed":true}`, 200)
+	call(http.MethodPost, "/recoveries/"+plan.ID+"/micro", `{"confirmed":true}`, 200)
+	call(http.MethodPost, "/recoveries/"+plan.ID+"/step", `{"confirmed":true}`, 409)
+	exec(`UPDATE recovery_sessions SET micro_completed_at=now()-interval '1 day' WHERE id=$1`, plan.ID)
+	call(http.MethodPost, "/recoveries/"+plan.ID+"/step", `{"confirmed":true}`, 200)
+	call(http.MethodPost, "/recoveries/"+plan.ID+"/original", `{"confirmed":true}`, 409)
+	exec(`UPDATE recovery_sessions SET step_completed_at=now()-interval '1 day' WHERE id=$1`, plan.ID)
+	call(http.MethodPost, "/recoveries/"+plan.ID+"/original", `{"confirmed":true}`, 200)
+	call(http.MethodPost, "/recoveries/"+plan.ID+"/original", `{"confirmed":true}`, 409)
+	// Keep the simulated recovery timeline chronologically valid.
+	// The report must precede micro, step-up and original completion.
+	exec(`
+    UPDATE recovery_sessions
+    SET
+        reported_at = now() - interval '3 days',
+        micro_completed_at = now() - interval '2 days',
+        step_completed_at = now() - interval '1 day',
+        expires_at = now() - interval '1 day'
+    WHERE id = $1
+`, plan.ID)
 	var xp int
 	err = db.QueryRow(ctx, `SELECT r.status,h.streak_count,u.xp FROM recovery_sessions r JOIN habits h
 		ON h.id=r.habit_id JOIN users u ON u.id=h.user_id WHERE r.id=$1`, plan.ID).Scan(&status, &streak, &xp)
-	if err != nil || status != "completed" || streak != 13 || xp != 140 {
+	if err != nil || status != "completed" || streak != 5 || xp != 120 {
 		t.Fatalf("completed recovery: status=%q streak=%d xp=%d err=%v", status, streak, xp, err)
 	}
 
@@ -206,12 +227,20 @@ func TestRecoveryPostgres(t *testing.T) {
 			ID    string
 			Goals RecoveryGoals
 		}
-		if err := json.Unmarshal(res.Body.Bytes(), &recovery); err != nil || recovery.Goals.Micro.Amount != 3 || recovery.Goals.Step.Amount != 5 {
-			t.Fatalf("invalid repetition recovery response: %s", res.Body)
+		if err := json.Unmarshal(res.Body.Bytes(), &recovery); err != nil ||
+			recovery.Goals.Micro.Type != "repetitions" ||
+			recovery.Goals.Micro.Amount != 1 ||
+			recovery.Goals.Step.Type != "repetitions" ||
+			recovery.Goals.Step.Amount != 5 ||
+			recovery.Goals.Original.Amount != 10 {
+			t.Fatalf("invalid adaptive repetition recovery response: %s", res.Body)
 		}
-		for _, step := range []string{"accept", "micro", "step", "original"} {
-			call(http.MethodPost, "/recoveries/"+recovery.ID+"/"+step, `{"confirmed":true}`, 200)
-		}
+		call(http.MethodPost, "/recoveries/"+recovery.ID+"/accept", `{"confirmed":true}`, 200)
+		call(http.MethodPost, "/recoveries/"+recovery.ID+"/micro", `{"confirmed":true}`, 200)
+		exec(`UPDATE recovery_sessions SET micro_completed_at=now()-interval '1 day' WHERE id=$1`, recovery.ID)
+		call(http.MethodPost, "/recoveries/"+recovery.ID+"/step", `{"confirmed":true}`, 200)
+		exec(`UPDATE recovery_sessions SET step_completed_at=now()-interval '1 day' WHERE id=$1`, recovery.ID)
+		call(http.MethodPost, "/recoveries/"+recovery.ID+"/original", `{"confirmed":true}`, 200)
 		call(http.MethodPatch, path, `{"title":"Prepare my bag","category":"Other","goal":{"type":"action","micro_quest":"Put in one notebook."}}`, 200)
 		var count, minutes int
 		var goalType string

@@ -52,6 +52,9 @@ export default function RecoveryDetail() {
         <Link href="/today">{t("Back to Today")}</Link>
       </Shell>
     );
+  const waitingForScheduledDay = r.rules_version === 2 &&
+    (r.status === "micro_completed" || r.status === "step_completed") &&
+    r.can_complete_today === false;
   const micro = recoveryGoal(r, "micro");
   const step = recoveryGoal(r, "step");
   const original = recoveryGoal(r, "original");
@@ -181,9 +184,16 @@ export default function RecoveryDetail() {
               </label>
             </div>
           </div>
+          {waitingForScheduledDay && (
+            <p className="gentle-message" role="status">
+              {locale === "ru"
+                ? `Следующий этап доступен в запланированный день${r.next_scheduled_date ? ` — ${r.next_scheduled_date}` : ""}.`
+                : `Your next step opens on a scheduled day${r.next_scheduled_date ? ` — ${r.next_scheduled_date}` : ""}.`}
+            </p>
+          )}
           <button
             className="btn-primary"
-            disabled={!confirmed || busy}
+            disabled={!confirmed || busy || waitingForScheduledDay}
             onClick={() => action(current.action)}
           >
             {busy
