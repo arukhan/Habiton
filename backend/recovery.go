@@ -247,10 +247,10 @@ func (a *App) reportMiss(c *gin.Context) {
 		return
 	}
 	goal := resolveGoal(storedGoal, minutes)
-	goals, micro, stepText, tmpl := recoveryPlan(goal, category, v.Reason, title)
+	goals, micro, stepText, tmpl := adaptiveRecoveryPlan(goal, category, v.Reason, title, v.Workload, v.Energy)
 	microMinutes, stepMinutes := goals.Micro.minutes(), goals.Step.minutes()
 	id := newID()
-	_, err = tx.Exec(ctx, `INSERT INTO recovery_sessions(id,user_id,habit_id,missed_date,reason,workload,energy,streak_before,micro_minutes,step_minutes,micro_text,step_text,expires_at,template_name,goals) VALUES($1,$2,$3,$4::date,$5,$6,$7,$8,$9,$10,$11,$12,now()+interval '48 hours',$13,$14)`, id, u.ID, c.Param("id"), v.MissedDate, v.Reason, v.Workload, v.Energy, streakBeforeMiss, microMinutes, stepMinutes, micro, stepText, tmpl, goals)
+	_, err = tx.Exec(ctx, `INSERT INTO recovery_sessions(id,user_id,habit_id,missed_date,reason,workload,energy,streak_before,micro_minutes,step_minutes,micro_text,step_text,expires_at,template_name,goals,rules_version) VALUES($1,$2,$3,$4::date,$5,$6,$7,$8,$9,$10,$11,$12,now()+interval '48 hours',$13,$14,2)`, id, u.ID, c.Param("id"), v.MissedDate, v.Reason, v.Workload, v.Energy, streakBeforeMiss, microMinutes, stepMinutes, micro, stepText, tmpl, goals)
 	if err != nil {
 		fail(c, 409, "This day has already been reported")
 		return
@@ -266,12 +266,12 @@ func (a *App) reportMiss(c *gin.Context) {
 	}
 	a.event(ctx, u, "missed_day_reported", gin.H{"habit_id": c.Param("id"), "reason": v.Reason, "recovery_id": id, "goal_type": goal.Type})
 	a.event(ctx, u, "recovery_offered", gin.H{"habit_id": c.Param("id"), "recovery_id": id, "template": tmpl, "goal_type": goal.Type})
-	c.JSON(201, gin.H{"id": id, "habit_title": title, "status": "offered", "micro_text": micro, "micro_minutes": microMinutes, "step_minutes": stepMinutes, "streak_before": streakBeforeMiss, "remaining_windows": 2 - count, "expires_in_hours": 48, "goals": goals})
+	c.JSON(201, gin.H{"id": id, "habit_title": title, "status": "offered", "micro_text": micro, "micro_minutes": microMinutes, "step_minutes": stepMinutes, "streak_before": streakBeforeMiss, "remaining_windows": 2 - count, "expires_in_hours": 48, "goals": goals, "rules_version": 2, "xp_max": 20})
 }
 
 func (a *App) active(c *gin.Context) {
 	u, _ := a.current(c)
-	rows, err := a.DB.Query(c.Request.Context(), `SELECT r.id::text,h.id::text,h.title,h.target_minutes,r.goals,r.reason,r.status,r.micro_minutes,r.step_minutes,r.micro_text,r.step_text,r.streak_before,r.reported_at,r.expires_at,r.missed_date::text,r.hero_log,(SELECT count(*) FROM recovery_sessions x WHERE x.habit_id=r.habit_id AND x.reported_at>=now()-interval '30 days') FROM recovery_sessions r JOIN habits h ON h.id=r.habit_id WHERE r.user_id=$1 ORDER BY r.reported_at DESC LIMIT 20`, u.ID)
+	rows, err := a.DB.Query(c.Request.Context(), `SELECT r.id::text,h.id::text,h.title,h.target_minutes,r.goals,r.reason,r.status,r.micro_minutes,r.step_minutes,r.micro_text,r.step_text,r.streak_before,r.reported_at,r.expires_at,r.missed_date::text,r.hero_log,r.rules_version,r.micro_completed_at,r.step_completed_at,(SELECT count(*) FROM recovery_sessions x WHERE x.habit_id=r.habit_id AND x.reported_at>=now()-interval '30 days') FROM recovery_sessions r JOIN habits h ON h.id=r.habit_id WHERE r.user_id=$1 ORDER BY r.reported_at DESC LIMIT 20`, u.ID)
 	if err != nil {
 		fail(c, 500, "Database error")
 		return
@@ -282,9 +282,11 @@ func (a *App) active(c *gin.Context) {
 		var id, hid, title, reason, status, micro, step, missed string
 		var original, mm, sm, streak, count int
 		var reported, expires time.Time
+		var microAt, stepAt *time.Time
+		var rulesVersion int
 		var hero *string
 		var savedGoals *RecoveryGoals
-		if rows.Scan(&id, &hid, &title, &original, &savedGoals, &reason, &status, &mm, &sm, &micro, &step, &streak, &reported, &expires, &missed, &hero, &count) != nil {
+		if rows.Scan(&id, &hid, &title, &original, &savedGoals, &reason, &status, &mm, &sm, &micro, &step, &streak, &reported, &expires, &missed, &hero, &rulesVersion, &microAt, &stepAt, &count) != nil {
 			continue
 		}
 		if !time.Now().Before(expires) && (status == "offered" || status == "accepted") {
@@ -295,7 +297,41 @@ func (a *App) active(c *gin.Context) {
 			logText = *hero
 		}
 		goals := resolveRecoveryGoals(savedGoals, original, mm, sm)
-		items = append(items, gin.H{"id": id, "habit_id": hid, "habit_title": title, "original_minutes": goals.Original.minutes(), "goals": goals, "reason": reason, "status": status, "micro_minutes": mm, "step_minutes": sm, "micro_text": micro, "step_text": step, "streak_before": streak, "reported_at": reported, "expires_at": expires, "missed_date": missed, "remaining_windows": clamp(3-count, 0, 3), "hero_log": logText})
+		nextAction := ""
+		switch status {
+		case "accepted":
+			nextAction = "micro"
+		case "micro_completed":
+			nextAction = "step"
+		case "step_completed":
+			nextAction = "original"
+		}
+		canComplete := true
+		availableOn := ""
+		if rulesVersion >= 2 && (nextAction == "step" || nextAction == "original") {
+			anchor := microAt
+			if nextAction == "original" {
+				anchor = stepAt
+			}
+			planned, checkErr := scheduledOnDate(c.Request.Context(), a.DB, hid, localDate())
+			if checkErr != nil {
+				fail(c, 500, "Could not check recovery schedule")
+				return
+			}
+			canComplete, _ = recoveryV2StageEligible(rulesVersion, nextAction, localDate(), microAt, stepAt, planned)
+			if !canComplete && anchor != nil {
+				fromDay := recoveryLocalDay(*anchor)
+				if localDate() > fromDay {
+					fromDay = localDate()
+				}
+				availableOn, checkErr = recoveryNextScheduledDate(c.Request.Context(), a.DB, hid, fromDay)
+				if checkErr != nil {
+					fail(c, 500, "Could not find next recovery day")
+					return
+				}
+			}
+		}
+		items = append(items, gin.H{"id": id, "habit_id": hid, "habit_title": title, "original_minutes": goals.Original.minutes(), "goals": goals, "reason": reason, "status": status, "micro_minutes": mm, "step_minutes": sm, "micro_text": micro, "step_text": step, "streak_before": streak, "reported_at": reported, "expires_at": expires, "missed_date": missed, "remaining_windows": clamp(3-count, 0, 3), "hero_log": logText, "rules_version": rulesVersion, "can_complete_today": canComplete, "next_scheduled_date": availableOn})
 	}
 	c.JSON(200, gin.H{"recoveries": items})
 }
@@ -323,13 +359,15 @@ func (a *App) recoveryAction(c *gin.Context, action string) {
 		return
 	}
 	var status string
+	var rulesVersion int
+	var microAt, stepAt *time.Time
 	var expiry time.Time
 	var micro, step int
 	var savedGoals *RecoveryGoals
 	err = tx.QueryRow(ctx, `
-		SELECT status,expires_at,micro_minutes,step_minutes,goals
+		SELECT status,expires_at,micro_minutes,step_minutes,goals,rules_version,micro_completed_at,step_completed_at
 		FROM recovery_sessions WHERE id=$1 AND user_id=$2
-	`, c.Param("id"), u.ID).Scan(&status, &expiry, &micro, &step, &savedGoals)
+	`, c.Param("id"), u.ID).Scan(&status, &expiry, &micro, &step, &savedGoals, &rulesVersion, &microAt, &stepAt)
 	if err != nil {
 		fail(c, 500, "Could not load recovery state")
 		return
@@ -354,18 +392,29 @@ func (a *App) recoveryAction(c *gin.Context, action string) {
 	type stage struct {
 		expected, next, kind, event string
 		goal                        HabitGoal
-		xp                          int
 	}
 	stageByAction := map[string]stage{
-		"accept":   {"offered", "accepted", "", "recovery_started", HabitGoal{}, 0},
-		"micro":    {"accepted", "micro_completed", "recovery", "recovery_completed", goals.Micro, 10},
-		"step":     {"micro_completed", "step_completed", "step_up", "step_up_completed", goals.Step, 10},
-		"original": {"step_completed", "completed", "full", "full_difficulty_restored", goals.Original, 20},
+		"accept":   {"offered", "accepted", "", "recovery_started", HabitGoal{}},
+		"micro":    {"accepted", "micro_completed", "recovery", "recovery_completed", goals.Micro},
+		"step":     {"micro_completed", "step_completed", "step_up", "step_up_completed", goals.Step},
+		"original": {"step_completed", "completed", "full", "full_difficulty_restored", goals.Original},
 	}
 	s := stageByAction[action]
 	if status != s.expected {
 		fail(c, 409, "Complete the previous step first")
 		return
+	}
+	if rulesVersion >= 2 && (action == "step" || action == "original") {
+		planned, scheduleErr := scheduledOnDate(ctx, tx, habitID, localDate())
+		if scheduleErr != nil {
+			fail(c, 500, "Could not check recovery schedule")
+			return
+		}
+		allowed, why := recoveryV2StageEligible(rulesVersion, action, localDate(), microAt, stepAt, planned)
+		if !allowed {
+			fail(c, 409, why)
+			return
+		}
 	}
 	xpAwarded := 0
 	if action != "accept" {
@@ -388,11 +437,11 @@ func (a *App) recoveryAction(c *gin.Context, action string) {
 			return
 		}
 		if log.RowsAffected() > 0 {
-			if _, err := tx.Exec(ctx, `UPDATE users SET xp=xp+$2 WHERE id=$1`, u.ID, s.xp); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE users SET xp=xp+$2 WHERE id=$1`, u.ID, recoveryV2XP(action, rulesVersion)); err != nil {
 				fail(c, 500, "Could not update XP")
 				return
 			}
-			xpAwarded = s.xp
+			xpAwarded = recoveryV2XP(action, rulesVersion)
 		}
 	}
 	field := "accepted_at"
@@ -424,11 +473,24 @@ func (a *App) recoveryAction(c *gin.Context, action string) {
 		_, err = tx.Exec(ctx, `UPDATE habits SET consecutive_recoveries=consecutive_recoveries+1 WHERE id=$1`, habitID)
 	}
 	if action == "original" {
-		increment := 0
-		if xpAwarded > 0 {
-			increment = 1
+		if rulesVersion >= 2 {
+			// By now the session is completed inside this transaction; the
+			// missed date is bridged, as are its scheduled micro/step check-ins.
+			preceding, historyErr := habitContinuityBefore(ctx, tx, habitID, localDate())
+			if historyErr != nil {
+				fail(c, 500, "Could not recalculate recovery streak")
+				return
+			}
+			nextStreak := preceding + 1
+			_, err = tx.Exec(ctx, `UPDATE habits SET streak_count=$2,best_streak=GREATEST(best_streak,$2),consecutive_recoveries=0 WHERE id=$1`, habitID, nextStreak)
+		} else {
+			// Preserve legacy recovery semantics for sessions created before Stage 3.
+			increment := 0
+			if xpAwarded > 0 {
+				increment = 1
+			}
+			_, err = tx.Exec(ctx, `UPDATE habits SET streak_count=streak_count+$2,best_streak=GREATEST(best_streak,streak_count+$2),consecutive_recoveries=0 WHERE id=$1`, habitID, increment)
 		}
-		_, err = tx.Exec(ctx, `UPDATE habits SET streak_count=streak_count+$2,best_streak=GREATEST(best_streak,streak_count+$2),consecutive_recoveries=0 WHERE id=$1`, habitID, increment)
 	}
 	if err != nil {
 		fail(c, 500, "Could not save progress")
