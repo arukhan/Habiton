@@ -17,6 +17,7 @@ type habitInput struct {
 	Category      string     `json:"category"`
 	TargetMinutes int        `json:"target_minutes"`
 	Goal          *HabitGoal `json:"goal"`
+	ScheduleMask  *int       `json:"schedule_mask,omitempty"`
 }
 
 func minuteGoal(minutes int) HabitGoal {

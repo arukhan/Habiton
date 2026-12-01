@@ -52,6 +52,10 @@ func (a *App) habitWeek(c *gin.Context) {
                          AND l.log_date=d.day AND l.kind='full') AS completed
         FROM (SELECT generate_series($2::date::timestamp, $3::date::timestamp, interval '1 day')::date AS day) AS d
         JOIN habits h ON h.user_id=$1 AND NOT h.archived
+            AND ((COALESCE((SELECT v.schedule_mask FROM habit_schedule_versions v
+                WHERE v.habit_id=h.id AND v.effective_date<=d.day
+                ORDER BY v.effective_date DESC LIMIT 1),127)
+                & (1 << (EXTRACT(ISODOW FROM d.day)::int - 1))) <> 0)
             AND d.day >= LEAST(
                 (h.created_at AT TIME ZONE 'Asia/Almaty')::date,
                 COALESCE((SELECT MIN(older.log_date) FROM habit_logs older
@@ -111,14 +115,23 @@ func (a *App) missedDates(c *gin.Context) {
         )
         SELECT d.day::text
         FROM dates d JOIN habit h ON d.day >= h.first_day
-        WHERE NOT EXISTS (SELECT 1 FROM habit_logs l
+        WHERE ((COALESCE((SELECT v.schedule_mask FROM habit_schedule_versions v
+                  WHERE v.habit_id=h.id AND v.effective_date<=d.day
+                  ORDER BY v.effective_date DESC LIMIT 1),127)
+                  & (1 << (EXTRACT(ISODOW FROM d.day)::int - 1))) <> 0)
+          AND NOT EXISTS (SELECT 1 FROM habit_logs l
                           WHERE l.habit_id=h.id AND l.log_date=d.day AND l.kind='full')
           AND NOT EXISTS (SELECT 1 FROM recovery_sessions r
                           WHERE r.habit_id=h.id AND r.missed_date=d.day)
           -- A missed date is eligible only after three consecutive full days.
-          AND (SELECT count(DISTINCT l.log_date) FROM habit_logs l
-               WHERE l.habit_id=h.id AND l.kind='full'
-                 AND l.log_date BETWEEN d.day - 3 AND d.day - 1) = 3
+          AND (SELECT count(*) FROM (
+            SELECT prev.day FROM generate_series((d.day-90)::timestamp,(d.day-1)::timestamp,interval '1 day') prev(day)
+            WHERE prev.day::date >= h.first_day
+              AND ((COALESCE((SELECT v.schedule_mask FROM habit_schedule_versions v
+                     WHERE v.habit_id=h.id AND v.effective_date<=prev.day::date ORDER BY v.effective_date DESC LIMIT 1),127)
+                     & (1 << (EXTRACT(ISODOW FROM prev.day)::int - 1))) <> 0)
+            ORDER BY prev.day DESC LIMIT 3
+          ) previous_days WHERE EXISTS (SELECT 1 FROM habit_logs l WHERE l.habit_id=h.id AND l.log_date=previous_days.day::date AND l.kind='full')) = 3
           -- Do not offer historical misses if the user already resumed.
           AND NOT EXISTS (SELECT 1 FROM habit_logs newer
                           WHERE newer.habit_id=h.id AND newer.kind='full'

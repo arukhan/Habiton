@@ -2,6 +2,16 @@ export type Locale = "en" | "ru";
 export type TranslationValues = Record<string, string | number>;
 
 const russian: Readonly<Record<string, string>> = {
+  "Repeat on": "Повторять по дням",
+  "Repeat on {day}": "Повторять: {day}",
+  "Select at least one day. Changes take effect tomorrow.": "Выберите хотя бы один день. Новое расписание действует со следующего дня.",
+  "weekday.0": "Пн",
+  "weekday.1": "Вт",
+  "weekday.2": "Ср",
+  "weekday.3": "Чт",
+  "weekday.4": "Пт",
+  "weekday.5": "Сб",
+  "weekday.6": "Вс",
   "Goal type": "Тип цели",
   "Minutes": "Минуты",
   "Repetitions": "Повторы",

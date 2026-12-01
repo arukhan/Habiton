@@ -12,6 +12,7 @@ import { API } from "@/lib/api";
 import { useHabiton } from "@/context/AppContext";
 
 import { HabitGoalFields } from "@/components/HabitGoalFields";
+import { HabitScheduleFields } from "@/components/HabitScheduleFields";
 import { habitInput } from "@/lib/habitGoals";
 import type { HabitGoal } from "@/types";
 const starterHabits = [
@@ -28,6 +29,7 @@ export default function CreateHabit() {
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState("Study");
   const [goal, setGoal] = useState<HabitGoal>({ type: "minutes", amount: 30 });
+  const [schedule, setSchedule] = useState(127);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -43,7 +45,7 @@ export default function CreateHabit() {
     setError("");
     setBusy(true);
     try {
-      await API.createHabit(habitInput(title, category, goal));
+      await API.createHabit({...habitInput(title, category, goal), schedule_mask:schedule});
       await refresh();
       router.push("/today");
     } catch (e) {
@@ -118,6 +120,7 @@ export default function CreateHabit() {
           </select>
         </label>
         <HabitGoalFields goal={goal} category={category} onChange={setGoal} />
+        <HabitScheduleFields value={schedule} onChange={setSchedule} />
         <div className="gentle-message">
           {t(
             "💜 Consistency is not perfection. If you miss a day after building a streak, Habiton can offer a smaller recovery quest.",

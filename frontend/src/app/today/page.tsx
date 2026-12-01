@@ -55,7 +55,8 @@ export default function Today() {
 
   const activeDay = week.find((d) => d.date === selectedDay);
   const selectedHabits = useMemo(() => {
-    if (isToday || weekLoading) return habits;
+    if (weekLoading || !week.length) return habits;
+    if (isToday) {const ids=new Set(activeDay?.habits.map(h=>h.id) ?? []);return habits.filter(h=>ids.has(h.id));}
     return (activeDay?.habits ?? []).map((item): Habit => ({
       ...item,
       streak: 0,
@@ -63,7 +64,7 @@ export default function Today() {
       consecutive_recoveries: 0,
       completed_today: item.completed,
     }));
-  }, [isToday, weekLoading, habits, activeDay]);
+  }, [isToday, weekLoading, habits, activeDay, week.length]);
 
   // Find active recovery
   const recovery = recoveries.find((r) =>
@@ -307,11 +308,11 @@ export default function Today() {
         <div className="empty">
           <BookOpen />
 
-          <h3>{isToday ? t("Your story starts with one habit.") :
+          <h3>{isToday && habits.length === 0 ? t("Your story starts with one habit.") :
             t("No habits were scheduled for this day.")}</h3>
 
           {isToday && <Link href="/habits/new" className="btn-primary">
-            {t("Create your first habit")}
+            {t(habits.length === 0 ? "Create your first habit" : "New habit")}
           </Link>}
 
         </div>

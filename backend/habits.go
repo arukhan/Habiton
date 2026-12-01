@@ -13,7 +13,7 @@ func (a *App) habits(c *gin.Context) {
 		fail(c, 500, "Could not update expired recoveries")
 		return
 	}
-	rows, err := a.DB.Query(c.Request.Context(), `SELECT h.id::text,h.title,h.category,h.target_minutes,h.goal,h.streak_count,h.best_streak, h.consecutive_recoveries, EXISTS(SELECT 1 FROM habit_logs l WHERE l.habit_id=h.id AND l.log_date=$2::date AND l.kind='full') FROM habits h WHERE h.user_id=$1 AND NOT h.archived ORDER BY h.created_at DESC`, u.ID, localDate())
+	rows, err := a.DB.Query(c.Request.Context(), `SELECT h.id::text,h.title,h.category,h.target_minutes,h.goal,h.schedule_mask,h.streak_count,h.best_streak, h.consecutive_recoveries, EXISTS(SELECT 1 FROM habit_logs l WHERE l.habit_id=h.id AND l.log_date=$2::date AND l.kind='full') FROM habits h WHERE h.user_id=$1 AND NOT h.archived ORDER BY h.created_at DESC`, u.ID, localDate())
 	if err != nil {
 		fail(c, 500, "Database error")
 		return
@@ -22,11 +22,11 @@ func (a *App) habits(c *gin.Context) {
 	items := []gin.H{}
 	for rows.Next() {
 		var id, title, category string
-		var minutes, streak, best, consecutive int
+		var minutes, streak, best, consecutive, mask int
 		var done bool
 		var goal *HabitGoal
-		if rows.Scan(&id, &title, &category, &minutes, &goal, &streak, &best, &consecutive, &done) == nil {
-			items = append(items, gin.H{"id": id, "title": title, "category": category, "target_minutes": minutes, "goal": resolveGoal(goal, minutes), "streak": streak, "best_streak": best, "consecutive_recoveries": consecutive, "completed_today": done})
+		if rows.Scan(&id, &title, &category, &minutes, &goal, &mask, &streak, &best, &consecutive, &done) == nil {
+			items = append(items, gin.H{"id": id, "title": title, "category": category, "target_minutes": minutes, "goal": resolveGoal(goal, minutes), "schedule_mask": mask, "streak": streak, "best_streak": best, "consecutive_recoveries": consecutive, "completed_today": done})
 		}
 	}
 	c.JSON(200, gin.H{"habits": items})
@@ -44,6 +44,10 @@ func (a *App) createHabit(c *gin.Context) {
 		fail(c, 400, "Enter a valid habit name and goal")
 		return
 	}
+	if v.ScheduleMask != nil && !validSchedule(*v.ScheduleMask) {
+		fail(c, 400, "Select at least one weekday")
+		return
+	}
 	if v.Category == "" {
 		v.Category = "Study"
 	}
@@ -52,13 +56,30 @@ func (a *App) createHabit(c *gin.Context) {
 		return
 	}
 	id := newID()
-	_, err := a.DB.Exec(c.Request.Context(), `INSERT INTO habits(id,user_id,title,category,target_minutes,goal) VALUES($1,$2,$3,$4,$5,$6)`, id, u.ID, v.Title, v.Category, v.TargetMinutes, v.Goal)
+	mask := 127
+	if v.ScheduleMask != nil {
+		mask = *v.ScheduleMask
+	}
+	ctx := c.Request.Context()
+	tx, err := a.DB.Begin(ctx)
+	if err != nil {
+		fail(c, 500, "Database unavailable")
+		return
+	}
+	defer tx.Rollback(ctx)
+	_, err = tx.Exec(ctx, `INSERT INTO habits(id,user_id,title,category,target_minutes,goal,schedule_mask) VALUES($1,$2,$3,$4,$5,$6,$7)`, id, u.ID, v.Title, v.Category, v.TargetMinutes, v.Goal, mask)
+	if err == nil {
+		_, err = tx.Exec(ctx, `INSERT INTO habit_schedule_versions(habit_id,effective_date,schedule_mask) VALUES($1,$2::date,$3)`, id, localDate(), mask)
+	}
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
 	if err != nil {
 		fail(c, 500, "Cannot save habit")
 		return
 	}
 	a.event(c.Request.Context(), u, "habit_created", gin.H{"habit_id": id, "category": v.Category, "goal_type": v.Goal.Type})
-	c.JSON(201, gin.H{"id": id, "title": v.Title, "category": v.Category, "target_minutes": v.TargetMinutes, "goal": v.Goal, "streak": 0})
+	c.JSON(201, gin.H{"id": id, "title": v.Title, "category": v.Category, "target_minutes": v.TargetMinutes, "goal": v.Goal, "schedule_mask": mask, "streak": 0})
 }
 
 func (a *App) deleteHabit(c *gin.Context) {
@@ -113,14 +134,23 @@ func (a *App) completeHabit(c *gin.Context) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	var streak, targetMinutes int
+	var targetMinutes int
 	var storedGoal *HabitGoal
-	err = tx.QueryRow(ctx, `SELECT streak_count, target_minutes, goal FROM habits WHERE id=$1 AND user_id=$2 AND NOT archived FOR UPDATE`, c.Param("id"), u.ID).Scan(&streak, &targetMinutes, &storedGoal)
+	err = tx.QueryRow(ctx, `SELECT target_minutes, goal FROM habits WHERE id=$1 AND user_id=$2 AND NOT archived FOR UPDATE`, c.Param("id"), u.ID).Scan(&targetMinutes, &storedGoal)
 	if err != nil {
 		fail(c, 404, "Habit not found")
 		return
 	}
 	today := localDate()
+	allowed, err := scheduledOnDate(ctx, tx, c.Param("id"), today)
+	if err != nil {
+		fail(c, 500, "Could not check habit schedule")
+		return
+	}
+	if !allowed {
+		fail(c, 409, "This habit is not scheduled for today")
+		return
+	}
 	var existing int
 	err = tx.QueryRow(ctx, `SELECT count(*) FROM habit_logs WHERE habit_id=$1 AND log_date=$2::date AND kind='full'`, c.Param("id"), today).Scan(&existing)
 	if err != nil || existing > 0 {
@@ -136,21 +166,12 @@ func (a *App) completeHabit(c *gin.Context) {
 		fail(c, 409, "Finish your active recovery plan first")
 		return
 	}
-	var completedYesterday bool
-	err = tx.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM habit_logs
-			WHERE habit_id=$1 AND log_date=$2::date - 1 AND kind='full'
-		)
-	`, c.Param("id"), today).Scan(&completedYesterday)
+	previousStreak, err := fullStreakBefore(ctx, tx, c.Param("id"), today)
 	if err != nil {
-		fail(c, 500, "Could not check the previous day")
+		fail(c, 500, "Could not calculate streak")
 		return
 	}
-	nextStreak := 1
-	if completedYesterday {
-		nextStreak = streak + 1
-	}
+	nextStreak := previousStreak + 1
 
 	goal := resolveGoal(storedGoal, targetMinutes)
 	goal.MicroQuest = ""

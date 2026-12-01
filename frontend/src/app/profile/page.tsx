@@ -15,6 +15,7 @@ import { useThemeSettings, type ThemeName } from "@/components/ThemeProvider";
 import { useHabiton } from "@/context/AppContext";
 import { API } from "@/lib/api";
 import { HabitGoalFields } from "@/components/HabitGoalFields";
+import { HabitScheduleFields } from "@/components/HabitScheduleFields";
 import { goalLabel, habitGoal, habitInput } from "@/lib/habitGoals";
 import type { Habit, HabitGoal } from "@/types";
 
@@ -55,6 +56,7 @@ export default function Profile() {
   const [title,setTitle]=useState("");
   const [category,setCategory]=useState("Study");
   const [goal, setGoal] = useState<HabitGoal>({ type: "minutes", amount: 30 });
+  const [schedule,setSchedule]=useState(127);
   const [busy,setBusy]=useState(false);
   const busyRef = useRef(busy);
   busyRef.current = busy;
@@ -104,14 +106,14 @@ export default function Profile() {
   }
   function openHabit(h:Habit, trigger: HTMLButtonElement){
     habitEditTriggerRef.current = trigger;
-    setEditingHabit(h);setTitle(h.title);setCategory(h.category);setGoal(habitGoal(h));
+    setEditingHabit(h);setTitle(h.title);setCategory(h.category);setGoal(habitGoal(h));setSchedule(h.schedule_mask ?? 127);
     setError("");setNotice("");
   }
   async function saveHabit(e:FormEvent){
     e.preventDefault();if(!editingHabit)return;
     setError("");setNotice("");setBusy(true);
     try {
-      await API.updateHabit(editingHabit.id, habitInput(title.trim(), category, goal));
+      await API.updateHabit(editingHabit.id, {...habitInput(title.trim(), category, goal),schedule_mask:schedule});
       await refresh();setEditingHabit(null);setNotice("Habit updated. Previous sessions are unchanged.");
       await loadLimits();
     }catch(e){setError(message(e));}finally{setBusy(false)}
@@ -208,6 +210,7 @@ export default function Profile() {
               </select>
             </label>
             <HabitGoalFields goal={goal} category={category} onChange={setGoal} />
+            <HabitScheduleFields value={schedule} onChange={setSchedule} />
             <p className="helper-text">{t("New goal applies to future check-ins. You cannot edit a habit while an active recovery plan is running.")}</p>
             {error && <p className="error" role="alert">{translateError(locale, error)}</p>}
             <div className="profile-actions habiton-modal-actions">
