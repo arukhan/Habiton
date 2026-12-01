@@ -92,7 +92,7 @@ func (a *App) habitWeek(c *gin.Context) {
 // GET /api/habits/:id/missed-dates
 // Eligible candidates are past days in the last 30 days where the habit
 // existed, had no ordinary full completion and no previous recovery report.
-// Absence of a log is not proof of a miss; the user confirms it in the form.
+// The user confirms the miss; the server verifies eligibility again on submit.
 func (a *App) missedDates(c *gin.Context) {
 	u, _ := a.current(c)
 	const query = `
@@ -115,6 +115,14 @@ func (a *App) missedDates(c *gin.Context) {
                           WHERE l.habit_id=h.id AND l.log_date=d.day AND l.kind='full')
           AND NOT EXISTS (SELECT 1 FROM recovery_sessions r
                           WHERE r.habit_id=h.id AND r.missed_date=d.day)
+          -- A missed date is eligible only after three consecutive full days.
+          AND (SELECT count(DISTINCT l.log_date) FROM habit_logs l
+               WHERE l.habit_id=h.id AND l.kind='full'
+                 AND l.log_date BETWEEN d.day - 3 AND d.day - 1) = 3
+          -- Do not offer historical misses if the user already resumed.
+          AND NOT EXISTS (SELECT 1 FROM habit_logs newer
+                          WHERE newer.habit_id=h.id AND newer.kind='full'
+                            AND newer.log_date > d.day)
         ORDER BY d.day DESC
     `
 	rows, err := a.DB.Query(c.Request.Context(), query, c.Param("id"), u.ID)

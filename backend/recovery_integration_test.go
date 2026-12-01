@@ -109,6 +109,22 @@ func TestRecoveryPostgres(t *testing.T) {
 
 	expiredHabit := createHabit()
 	currentHabit := createHabit()
+	// Recovery needs actual check-ins before the selected missed date,
+	// not just a manually populated streak_count counter.
+	seedPriorFullDays := func(habitID string) {
+		t.Helper()
+		missed, err := time.Parse(time.DateOnly, localDate())
+		if err != nil {
+			t.Fatal(err)
+		}
+		missed = missed.AddDate(0, 0, -1)
+		for d := 1; d <= 3; d++ {
+			day := missed.AddDate(0, 0, -d).Format(time.DateOnly)
+			exec(`INSERT INTO habit_logs(id,user_id,habit_id,log_date,kind,minutes)
+                VALUES($1,$2,$3,$4::date,'full',30)`, newID(), user.ID, habitID, day)
+		}
+	}
+	seedPriorFullDays(currentHabit)
 	expiredPlan := newID()
 	exec(`INSERT INTO recovery_sessions (id,user_id,habit_id,missed_date,reason,
 		streak_before,micro_minutes,step_minutes,micro_text,step_text,reported_at,expires_at,template_name)
@@ -184,6 +200,7 @@ func TestRecoveryPostgres(t *testing.T) {
 		}
 		path += "/" + habit.ID
 		exec(`UPDATE habits SET streak_count=12, best_streak=12, created_at=now()-interval '15 days' WHERE id=$1`, habit.ID)
+		seedPriorFullDays(habit.ID)
 		res = call(http.MethodPost, path+"/report-miss", string(reportBody), 201)
 		var recovery struct {
 			ID    string
@@ -198,7 +215,7 @@ func TestRecoveryPostgres(t *testing.T) {
 		call(http.MethodPatch, path, `{"title":"Prepare my bag","category":"Other","goal":{"type":"action","micro_quest":"Put in one notebook."}}`, 200)
 		var count, minutes int
 		var goalType string
-		if err := db.QueryRow(ctx, `SELECT goal->>'type', (goal->>'amount')::int, minutes FROM habit_logs WHERE habit_id=$1 AND kind='full'`, habit.ID).
+		if err := db.QueryRow(ctx, `SELECT goal->>'type', (goal->>'amount')::int, minutes FROM habit_logs WHERE habit_id=$1 AND kind='full' ORDER BY log_date DESC LIMIT 1`, habit.ID).
 			Scan(&goalType, &count, &minutes); err != nil || goalType != "repetitions" || count != 10 || minutes != 0 {
 			t.Fatalf("historic goal changed: %s %d, minutes=%d, err=%v", goalType, count, minutes, err)
 		}
@@ -213,6 +230,38 @@ func TestRecoveryPostgres(t *testing.T) {
 		call(http.MethodPost, path, "", 409)
 		call(http.MethodDelete, path, "", 200)
 		call(http.MethodDelete, path, "", 409)
+	})
+
+	t.Run("archive blocked during active recovery", func(t *testing.T) {
+		id := createHabit()
+		plan := newID()
+		exec(`INSERT INTO recovery_sessions (id,user_id,habit_id,missed_date,reason,
+            streak_before,micro_minutes,step_minutes,micro_text,step_text,expires_at,template_name)
+            VALUES ($1,$2,$3,(now() AT TIME ZONE 'Asia/Almaty')::date-1,
+                    'fatigue',3,5,15,'micro','step',now()+interval '2 days','study')`, plan, user.ID, id)
+		router.DELETE("/habits/:id", app.deleteHabit)
+		call(http.MethodDelete, "/habits/"+id, "", 409)
+		var archived bool
+		if err := db.QueryRow(ctx, `SELECT archived FROM habits WHERE id=$1`, id).Scan(&archived); err != nil || archived {
+			t.Fatalf("active recovery habit archived: %v, err=%v", archived, err)
+		}
+	})
+
+	t.Run("historical dates require previous check-ins", func(t *testing.T) {
+		id := createHabit() // database streak_count=12, but no real log history
+		call(http.MethodPost, "/habits/"+id+"/report-miss", string(reportBody), 409)
+	})
+
+	t.Run("undo restores historical streak", func(t *testing.T) {
+		id := createHabit()
+		exec(`UPDATE habits SET streak_count=0 WHERE id=$1`, id)
+		seedPriorFullDays(id) // days -2,-3,-4; yesterday is empty
+		call(http.MethodPost, "/habits/"+id+"/complete", "", 200)
+		call(http.MethodDelete, "/habits/"+id+"/complete", "", 200)
+		var streak int
+		if err := db.QueryRow(ctx, `SELECT streak_count FROM habits WHERE id=$1`, id).Scan(&streak); err != nil || streak != 0 {
+			t.Fatalf("undo streak=%d, want zero, err=%v", streak, err)
+		}
 	})
 
 }

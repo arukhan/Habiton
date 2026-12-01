@@ -148,16 +148,11 @@ func (a *App) reportMiss(c *gin.Context) {
 	}
 	defer tx.Rollback(ctx)
 	var title, category string
-	var minutes, streak, consecutive int
+	var minutes, consecutive int
 	var storedGoal *HabitGoal
-	err = tx.QueryRow(ctx, `SELECT title,category,target_minutes,goal,streak_count,consecutive_recoveries FROM habits WHERE id=$1 AND user_id=$2 AND NOT archived FOR UPDATE`, c.Param("id"), u.ID).Scan(&title, &category, &minutes, &storedGoal, &streak, &consecutive)
+	err = tx.QueryRow(ctx, `SELECT title,category,target_minutes,goal,consecutive_recoveries FROM habits WHERE id=$1 AND user_id=$2 AND NOT archived FOR UPDATE`, c.Param("id"), u.ID).Scan(&title, &category, &minutes, &storedGoal, &consecutive)
 	if err != nil {
 		fail(c, 404, "Habit not found")
-		return
-	}
-	if streak < 3 {
-		_, msg := recoveryEligibility(streak, 0, consecutive)
-		fail(c, 409, msg)
 		return
 	}
 	var active bool
@@ -195,13 +190,36 @@ func (a *App) reportMiss(c *gin.Context) {
 		fail(c, 409, "You completed this habit on the selected day")
 		return
 	}
+	// Never use the *current* streak to authorize a historical missed date:
+	// it may include completions that happened after the selected date.
+	streakBeforeMiss, err := fullStreakBefore(ctx, tx, c.Param("id"), v.MissedDate)
+	if err != nil {
+		fail(c, 500, "Could not check historical streak")
+		return
+	}
+	if streakBeforeMiss < 3 {
+		fail(c, 409, "Recovery requires 3 completed days immediately before the missed date")
+		return
+	}
+	var resumed bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS (
+        SELECT 1 FROM habit_logs
+        WHERE habit_id=$1 AND kind='full' AND log_date > $2::date
+    )`, c.Param("id"), v.MissedDate).Scan(&resumed); err != nil {
+		fail(c, 500, "Could not check newer completions")
+		return
+	}
+	if resumed {
+		fail(c, 409, "Cannot report an old missed day after completing this habit again")
+		return
+	}
 	var count int
 	err = tx.QueryRow(ctx, `SELECT count(*) FROM recovery_sessions WHERE habit_id=$1 AND reported_at>=now()-interval '30 days'`, c.Param("id")).Scan(&count)
 	if err != nil {
 		fail(c, 500, "Could not check recovery limits")
 		return
 	}
-	if ok, msg := recoveryEligibility(streak, count, consecutive); !ok {
+	if ok, msg := recoveryEligibility(streakBeforeMiss, count, consecutive); !ok {
 		if _, err = tx.Exec(ctx, `UPDATE habits SET streak_count=0 WHERE id=$1`, c.Param("id")); err != nil {
 			fail(c, 500, "Could not update streak")
 			return
@@ -214,10 +232,10 @@ func (a *App) reportMiss(c *gin.Context) {
 		return
 	}
 	goal := resolveGoal(storedGoal, minutes)
-	goals, micro, stepText, tmpl := recoveryPlan(goal, category, v.Reason)
+	goals, micro, stepText, tmpl := recoveryPlan(goal, category, v.Reason, title)
 	microMinutes, stepMinutes := goals.Micro.minutes(), goals.Step.minutes()
 	id := newID()
-	_, err = tx.Exec(ctx, `INSERT INTO recovery_sessions(id,user_id,habit_id,missed_date,reason,workload,energy,streak_before,micro_minutes,step_minutes,micro_text,step_text,expires_at,template_name,goals) VALUES($1,$2,$3,$4::date,$5,$6,$7,$8,$9,$10,$11,$12,now()+interval '48 hours',$13,$14)`, id, u.ID, c.Param("id"), v.MissedDate, v.Reason, v.Workload, v.Energy, streak, microMinutes, stepMinutes, micro, stepText, tmpl, goals)
+	_, err = tx.Exec(ctx, `INSERT INTO recovery_sessions(id,user_id,habit_id,missed_date,reason,workload,energy,streak_before,micro_minutes,step_minutes,micro_text,step_text,expires_at,template_name,goals) VALUES($1,$2,$3,$4::date,$5,$6,$7,$8,$9,$10,$11,$12,now()+interval '48 hours',$13,$14)`, id, u.ID, c.Param("id"), v.MissedDate, v.Reason, v.Workload, v.Energy, streakBeforeMiss, microMinutes, stepMinutes, micro, stepText, tmpl, goals)
 	if err != nil {
 		fail(c, 409, "This day has already been reported")
 		return
@@ -233,7 +251,7 @@ func (a *App) reportMiss(c *gin.Context) {
 	}
 	a.event(ctx, u, "missed_day_reported", gin.H{"habit_id": c.Param("id"), "reason": v.Reason, "recovery_id": id, "goal_type": goal.Type})
 	a.event(ctx, u, "recovery_offered", gin.H{"habit_id": c.Param("id"), "recovery_id": id, "template": tmpl, "goal_type": goal.Type})
-	c.JSON(201, gin.H{"id": id, "habit_title": title, "status": "offered", "micro_text": micro, "micro_minutes": microMinutes, "step_minutes": stepMinutes, "streak_before": streak, "remaining_windows": 2 - count, "expires_in_hours": 48, "goals": goals})
+	c.JSON(201, gin.H{"id": id, "habit_title": title, "status": "offered", "micro_text": micro, "micro_minutes": microMinutes, "step_minutes": stepMinutes, "streak_before": streakBeforeMiss, "remaining_windows": 2 - count, "expires_in_hours": 48, "goals": goals})
 }
 
 func (a *App) active(c *gin.Context) {

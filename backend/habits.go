@@ -63,9 +63,38 @@ func (a *App) createHabit(c *gin.Context) {
 
 func (a *App) deleteHabit(c *gin.Context) {
 	u, _ := a.current(c)
-	cmd, err := a.DB.Exec(c.Request.Context(), `UPDATE habits SET archived=true, archived_at=COALESCE(archived_at,now()) WHERE id=$1 AND user_id=$2`, c.Param("id"), u.ID)
-	if err != nil || cmd.RowsAffected() == 0 {
+	ctx := c.Request.Context()
+	tx, err := a.DB.Begin(ctx)
+	if err != nil {
+		fail(c, 500, "Database unavailable")
+		return
+	}
+	defer tx.Rollback(ctx)
+	var id string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM habits WHERE id=$1 AND user_id=$2 AND NOT archived FOR UPDATE`, c.Param("id"), u.ID).Scan(&id)
+	if err == pgx.ErrNoRows {
 		fail(c, 404, "Habit not found")
+		return
+	}
+	if err != nil {
+		fail(c, 500, "Cannot load habit")
+		return
+	}
+	var active bool
+	if err = tx.QueryRow(ctx, activeRecoveryQuery, id).Scan(&active); err != nil {
+		fail(c, 500, "Could not check recovery status")
+		return
+	}
+	if active {
+		fail(c, 409, "Finish your active Recovery Flow before archiving this habit")
+		return
+	}
+	if _, err = tx.Exec(ctx, `UPDATE habits SET archived=true, archived_at=COALESCE(archived_at,now()) WHERE id=$1 AND user_id=$2`, id, u.ID); err != nil {
+		fail(c, 500, "Could not archive habit")
+		return
+	}
+	if err = tx.Commit(ctx); err != nil {
+		fail(c, 500, "Could not save habit")
 		return
 	}
 	c.JSON(200, gin.H{"ok": true})
@@ -161,13 +190,13 @@ func (a *App) undoCompleteHabit(c *gin.Context) {
 	}
 	defer tx.Rollback(ctx)
 
-	var streak int
+	var ownedHabitID string
 	err = tx.QueryRow(ctx, `
-        SELECT streak_count
+        SELECT id::text
         FROM habits
         WHERE id=$1 AND user_id=$2 AND NOT archived
         FOR UPDATE
-    `, habitID, u.ID).Scan(&streak)
+    `, habitID, u.ID).Scan(&ownedHabitID)
 
 	if err != nil {
 		fail(c, 404, "Habit not found")
@@ -219,12 +248,17 @@ func (a *App) undoCompleteHabit(c *gin.Context) {
 		return
 	}
 
-	// Reverse the current streak increment.
+	// Restore the actual continuous history before today's check-in.
+	// Subtracting one from the stored streak can leave a phantom streak
+	// after undoing a completion that followed a gap.
+	restoredStreak, err := fullStreakBefore(ctx, tx, habitID, today)
+	if err != nil {
+		fail(c, 500, "Could not recalculate streak")
+		return
+	}
 	_, err = tx.Exec(ctx, `
-        UPDATE habits
-        SET streak_count=GREATEST(0,streak_count-1)
-        WHERE id=$1 AND user_id=$2
-    `, habitID, u.ID)
+        UPDATE habits SET streak_count=$2 WHERE id=$1 AND user_id=$3
+    `, habitID, restoredStreak, u.ID)
 
 	if err != nil {
 		fail(c, 500, "Could not update streak")
@@ -257,7 +291,7 @@ func (a *App) undoCompleteHabit(c *gin.Context) {
 	c.JSON(200, gin.H{
 		"ok":              true,
 		"completed_today": false,
-		"streak":          max(0, streak-1),
+		"streak":          restoredStreak,
 		"xp_reversed":     20,
 	})
 }
