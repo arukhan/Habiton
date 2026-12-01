@@ -2,24 +2,31 @@ package main
 
 import (
 	"context"
-
 	"github.com/jackc/pgx/v5"
 )
 
-// fullStreakBefore counts consecutive ordinary/full check-ins immediately
-// before a given local calendar day. It never changes historical logs.
-// Recovery original-goal completions also write a kind='full' log.
+// Counts preceding scheduled days with full check-ins, walking backwards
+// from the latest scheduled day before the requested date. Unscheduled days
+// never break a streak. This is read-only and preserves all old logs.
 func fullStreakBefore(ctx context.Context, tx pgx.Tx, habitID, day string) (int, error) {
 	var count int
 	err := tx.QueryRow(ctx, `
-        WITH ranked AS (
-            SELECT log_date,
-                   row_number() OVER (ORDER BY log_date DESC) AS rn
-            FROM habit_logs
-            WHERE habit_id=$1 AND kind='full' AND log_date < $2::date
-        )
-        SELECT count(*)::int FROM ranked
-        WHERE log_date = $2::date - rn::int
-    `, habitID, day).Scan(&count)
+    WITH scheduled_days AS (
+      SELECT d.day::date day,
+       row_number() OVER (ORDER BY d.day DESC) rn
+      FROM generate_series(($2::date-3650)::timestamp,($2::date-1)::timestamp,interval '1 day') d(day)
+      WHERE d.day::date >= (SELECT LEAST((created_at AT TIME ZONE 'Asia/Almaty')::date,
+                COALESCE((SELECT MIN(log_date) FROM habit_logs WHERE habit_id=$1),
+                (created_at AT TIME ZONE 'Asia/Almaty')::date)) FROM habits WHERE id=$1)
+        AND (COALESCE((SELECT v.schedule_mask FROM habit_schedule_versions v WHERE v.habit_id=$1
+                     AND v.effective_date<=d.day::date ORDER BY v.effective_date DESC LIMIT 1),127)
+             & (1 << (EXTRACT(ISODOW FROM d.day)::int-1)))<>0
+    ), marks AS (
+      SELECT s.rn, s.day, EXISTS (SELECT 1 FROM habit_logs l WHERE l.habit_id=$1 AND l.kind='full' AND l.log_date=s.day) completed
+      FROM scheduled_days s
+    )
+    SELECT COUNT(*)::int FROM marks m
+    WHERE m.completed AND NOT EXISTS (SELECT 1 FROM marks earlier WHERE earlier.rn<m.rn AND NOT earlier.completed)
+  `, habitID, day).Scan(&count)
 	return count, err
 }

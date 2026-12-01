@@ -69,7 +69,8 @@ func (a *App) updateHabit(c *gin.Context) {
 	defer tx.Rollback(ctx)
 	var currentID string
 	var existingGoal *HabitGoal
-	err = tx.QueryRow(ctx, `SELECT id::text, goal FROM habits WHERE id=$1 AND user_id=$2 AND NOT archived FOR UPDATE`, c.Param("id"), u.ID).Scan(&currentID, &existingGoal)
+	var oldMask int
+	err = tx.QueryRow(ctx, `SELECT id::text, goal, schedule_mask FROM habits WHERE id=$1 AND user_id=$2 AND NOT archived FOR UPDATE`, c.Param("id"), u.ID).Scan(&currentID, &existingGoal, &oldMask)
 	if err != nil {
 		fail(c, 404, "Habit not found")
 		return
@@ -91,14 +92,32 @@ func (a *App) updateHabit(c *gin.Context) {
 			v.Goal.Amount = v.TargetMinutes
 		}
 	}
+	if v.ScheduleMask != nil && !validSchedule(*v.ScheduleMask) {
+		fail(c, 400, "Select at least one weekday")
+		return
+	}
 	if !v.normalizeGoal() {
 		fail(c, 400, "Enter a valid habit goal")
 		return
 	}
-	_, err = tx.Exec(ctx, `UPDATE habits SET title=$3,category=$4,target_minutes=$5,goal=$6 WHERE id=$1 AND user_id=$2`, currentID, u.ID, v.Title, v.Category, v.TargetMinutes, v.Goal)
+	mask := oldMask
+	if v.ScheduleMask != nil {
+		mask = *v.ScheduleMask
+	}
+	_, err = tx.Exec(ctx, `UPDATE habits SET title=$3,category=$4,target_minutes=$5,goal=$6,schedule_mask=$7 WHERE id=$1 AND user_id=$2`, currentID, u.ID, v.Title, v.Category, v.TargetMinutes, v.Goal, mask)
 	if err != nil {
 		fail(c, 500, "Could not update habit")
 		return
+	}
+	if mask != oldMask {
+		// A change today must not reclassify today's recorded completions.
+		_, err = tx.Exec(ctx, `INSERT INTO habit_schedule_versions(habit_id,effective_date,schedule_mask)
+        VALUES($1,($2::date + 1),$3) ON CONFLICT(habit_id,effective_date)
+        DO UPDATE SET schedule_mask=EXCLUDED.schedule_mask`, currentID, localDate(), mask)
+		if err != nil {
+			fail(c, 500, "Could not save schedule")
+			return
+		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		fail(c, 500, "Could not save habit")

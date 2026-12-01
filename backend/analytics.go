@@ -67,6 +67,10 @@ func (a *App) insights(c *gin.Context) {
 					FROM habit_logs older WHERE older.habit_id=h.id),
 					(h.created_at AT TIME ZONE 'Asia/Almaty')::date)
 			)
+            AND (COALESCE((SELECT v.schedule_mask FROM habit_schedule_versions v
+                WHERE v.habit_id=h.id AND v.effective_date <= d.day
+                ORDER BY v.effective_date DESC LIMIT 1),127)
+                & (1 << (EXTRACT(ISODOW FROM d.day)::int-1)))<>0
 		LEFT JOIN habit_logs l ON l.habit_id=h.id
 			AND l.user_id=$1 AND l.log_date=d.day AND l.kind='full'
 		GROUP BY d.day

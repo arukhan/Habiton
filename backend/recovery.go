@@ -176,6 +176,15 @@ func (a *App) reportMiss(c *gin.Context) {
 		fail(c, 409, "The habit did not exist on that date")
 		return
 	}
+	allowed, err := scheduledOnDate(ctx, tx, c.Param("id"), v.MissedDate)
+	if err != nil {
+		fail(c, 500, "Could not check schedule")
+		return
+	}
+	if !allowed {
+		fail(c, 409, "This date is not scheduled for the habit")
+		return
+	}
 	var alreadyReported bool
 	err = tx.QueryRow(ctx, `SELECT EXISTS (
         SELECT 1 FROM recovery_sessions WHERE habit_id=$1 AND missed_date=$2::date
