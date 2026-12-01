@@ -824,3 +824,22 @@ body {background:var(--outer-bg);color:var(--ink)}
 .habit-schedule-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
 .habit-schedule-days button{border:1px solid var(--line);background:var(--surface-muted);color:var(--accent-text);min-height:39px;border-radius:12px;font-size:11px;padding:5px 0}
 .habit-schedule-days button[aria-pressed="true"]{background:var(--accent-strong);color:#fff;border-color:var(--accent-strong)}
+
+/* Stage 4A - Achievement collection: no changes to the page layout or theme. */
+.achievements-header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.achievements-intro { font-size:12px; margin:7px 0 12px; }
+.achievement-list { display:flex; flex-direction:column; gap:0; }
+.achievement-row-v2 { display:flex; gap:12px; align-items:center; padding:13px 0; border-bottom:1px solid var(--line, #eadfea); }
+.achievement-row-v2:last-child { border-bottom:0; }
+.achievement-icon { width:35px; height:35px; flex:0 0 35px; border-radius:11px; display:grid; place-items:center; background:var(--soft, #f5edfc); color:var(--primary, #7139af); }
+.achievement-row-v2.is-locked .achievement-icon { opacity:.68; }
+.achievement-details { display:flex; flex-direction:column; gap:4px; min-width:0; flex:1; }
+.achievement-details strong { font-size:13px; }
+.achievement-details small { color:var(--muted, #887b94); font-size:11px; line-height:1.4; }
+.achievement-state { color:var(--primary, #7139af); font-size:11px; display:flex; flex-direction:column; align-items:flex-end; text-align:right; gap:3px; white-space:nowrap; }
+.achievement-row-v2.is-locked .achievement-state { color:var(--muted, #887b94); }
+.achievement-progress { height:5px; max-width:220px; margin-top:3px; border-radius:20px; background:var(--line, #eadfea); overflow:hidden; }
+.achievement-progress span { height:100%; display:block; border-radius:inherit; background:var(--primary, #7139af); transition:width .2s ease; }
+.achievement-expand { width:100%; margin-top:12px; display:flex; justify-content:center; align-items:center; gap:7px; border:1px solid var(--line, #eadfea); border-radius:12px; background:transparent; color:var(--primary, #7139af); padding:12px; font-size:12px; font-weight:700; cursor:pointer; }
+.achievement-chevron-open { transform:rotate(180deg); }
+@media (prefers-reduced-motion:reduce) { .achievement-progress span { transition:none; } }

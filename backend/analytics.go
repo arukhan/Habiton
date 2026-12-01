@@ -7,6 +7,7 @@ func (a *App) insights(c *gin.Context) {
 	var total, full, recovery, step, best int
 	a.DB.QueryRow(c.Request.Context(), `SELECT count(*),COALESCE(SUM(streak_count),0),COALESCE(MAX(best_streak),0) FROM habits WHERE user_id=$1 AND NOT archived`, u.ID).Scan(&total, &full, &best)
 	a.DB.QueryRow(c.Request.Context(), `SELECT count(*) FROM habit_logs WHERE user_id=$1 AND kind='full'`, u.ID).Scan(&full)
+	a.DB.QueryRow(c.Request.Context(), `SELECT COALESCE(MAX(best_streak),0) FROM habits WHERE user_id=$1`, u.ID).Scan(&best)
 	a.DB.QueryRow(c.Request.Context(), `SELECT count(*) FROM habit_logs WHERE user_id=$1 AND kind='recovery'`, u.ID).Scan(&recovery)
 	a.DB.QueryRow(c.Request.Context(), `SELECT count(*) FROM habit_logs WHERE user_id=$1 AND kind='step_up'`, u.ID).Scan(&step)
 	var threeDays bool
@@ -83,6 +84,7 @@ func (a *App) insights(c *gin.Context) {
 	}
 	daily := []gin.H{}
 	perfectDays := 0
+	dailyCounts := make([]achievementDay, 0, 14)
 	for dailyRows.Next() {
 		var date string
 		var totalDay, completedDay int
@@ -98,6 +100,7 @@ func (a *App) insights(c *gin.Context) {
 				perfectDays++
 			}
 		}
+		dailyCounts = append(dailyCounts, achievementDay{date: date, total: totalDay, completed: completedDay})
 		daily = append(daily, gin.H{
 			"date": date, "total_habits": totalDay,
 			"completed_habits": completedDay, "percentage": percentage,
@@ -110,11 +113,23 @@ func (a *App) insights(c *gin.Context) {
 	}
 	dailyRows.Close()
 
+	// Calculate and permanently store earned badges. This is idempotent and
+	// does not grant XP or mutate users/habits/recovery state.
+	milestones, err := a.loadAchievements(c.Request.Context(), u.ID, achievementStats{
+		fullSessions: full, microQuests: recovery, bestStreak: best,
+		threeDays: threeDays, perfectDays: perfectDays,
+		perfectWeek: hasPerfectWeek(dailyCounts),
+	})
+	if err != nil {
+		fail(c, 500, "Could not load achievements")
+		return
+	}
+
 	c.JSON(200, gin.H{
 		"total_habits": total, "full_sessions": full,
 		"recoveries": recovery, "step_ups": step,
 		"best_streak": best, "history": items,
 		"daily_completion": daily, "perfect_days": perfectDays,
-		"achievements": gin.H{"first_step": full > 0, "three_days": threeDays, "comeback": recovery > 0},
+		"achievements": milestones,
 	})
 }
