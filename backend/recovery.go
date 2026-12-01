@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"log"
+
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 )
@@ -203,6 +205,10 @@ func (a *App) reportMiss(c *gin.Context) {
 	// it may include completions that happened after the selected date.
 	streakBeforeMiss, err := fullStreakBefore(ctx, tx, c.Param("id"), v.MissedDate)
 	if err != nil {
+		log.Printf(
+			"Recovery historical streak check failed: %v",
+			err,
+		)
 		fail(c, 500, "Could not check historical streak")
 		return
 	}
