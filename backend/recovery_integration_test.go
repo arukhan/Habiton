@@ -170,6 +170,17 @@ func TestRecoveryPostgres(t *testing.T) {
 	exec(`UPDATE recovery_sessions SET step_completed_at=now()-interval '1 day' WHERE id=$1`, plan.ID)
 	call(http.MethodPost, "/recoveries/"+plan.ID+"/original", `{"confirmed":true}`, 200)
 	call(http.MethodPost, "/recoveries/"+plan.ID+"/original", `{"confirmed":true}`, 409)
+	// Keep the simulated recovery timeline chronologically valid.
+	// The report must precede micro, step-up and original completion.
+	exec(`
+    UPDATE recovery_sessions
+    SET
+        reported_at = now() - interval '3 days',
+        micro_completed_at = now() - interval '2 days',
+        step_completed_at = now() - interval '1 day',
+        expires_at = now() - interval '1 day'
+    WHERE id = $1
+`, plan.ID)
 	var xp int
 	err = db.QueryRow(ctx, `SELECT r.status,h.streak_count,u.xp FROM recovery_sessions r JOIN habits h
 		ON h.id=r.habit_id JOIN users u ON u.id=h.user_id WHERE r.id=$1`, plan.ID).Scan(&status, &streak, &xp)
