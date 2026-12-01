@@ -80,7 +80,7 @@ func resolveRecoveryGoals(goals *RecoveryGoals, original, micro, step int) Recov
 	return RecoveryGoals{Original: minuteGoal(original), Micro: minuteGoal(micro), Step: minuteGoal(step)}
 }
 
-func recoveryPlan(goal HabitGoal, category, reason string) (RecoveryGoals, string, string, string) {
+func recoveryPlan(goal HabitGoal, category, reason string, title ...string) (RecoveryGoals, string, string, string) {
 	original := goal
 	original.MicroQuest = ""
 	action := HabitGoal{Type: "action"}
@@ -106,6 +106,30 @@ func recoveryPlan(goal HabitGoal, category, reason string) (RecoveryGoals, strin
 			micro, step = "Complete the smaller repetition goal.", "Complete the step-up repetition goal."
 		}
 	}
+	// Fallback for user-defined habits. Do not suggest studying notes when
+	// the user's goal is walking, cooking or another unrelated activity.
+	name := ""
+	if len(title) > 0 {
+		name = strings.ToLower(strings.TrimSpace(title[0]))
+	}
+	if name != "" && (goal.Type == "minutes" || goal.Type == "action") && (strings.EqualFold(category, "Other") || strings.EqualFold(category, "Fitness") || strings.EqualFold(category, "Health")) {
+		switch {
+		case strings.Contains(name, "cook") || strings.Contains(name, "meal") || strings.Contains(name, "кух") || strings.Contains(name, "готов"):
+			micro = "Prepare ingredients or one simple step for your meal."
+			step = "Prepare part of your meal at a comfortable pace."
+			templateName += "_cooking"
+		case strings.Contains(name, "walk") || strings.Contains(name, "step") || strings.Contains(name, "прогул") || strings.Contains(name, "ходь"):
+			micro = "Take a short, comfortable walk."
+			step = "Walk a little further, without pushing yourself."
+			templateName += "_walking"
+		case strings.EqualFold(category, "Other"):
+			micro = "Start with one tiny action toward your habit."
+			step = "Complete a manageable part of your original habit."
+			templateName += "_generic"
+		}
+	}
+	// Energy and workload influence the instructions, not the durable goal.
+	// More structured personalization can be added in the next stage.
 	if goal.MicroQuest != "" {
 		plan.Micro = action
 		micro = goal.MicroQuest
