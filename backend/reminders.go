@@ -254,9 +254,9 @@ func (a *App) reminderCron(c *gin.Context) {
 
 func reminderContent(kind string, planned, remaining int) (string, string) {
 	if kind == "morning" {
-		return "Good morning from Habiton 🐧", fmt.Sprintf("You have %d %s planned today. One small step counts!", planned, pluralHabit(planned))
+		return "Good morning 🐧", fmt.Sprintf("You have %d %s planned today. One small step counts!", planned, pluralHabit(planned))
 	}
-	return "Your Habiton evening check-in 🌙", fmt.Sprintf("You have %d %s left today. Don't forget to check them off!", remaining, pluralHabit(remaining))
+	return "Your evening check-in 🌙", fmt.Sprintf("You have %d %s left today. Don't forget to check them off!", remaining, pluralHabit(remaining))
 }
 func pluralHabit(n int) string {
 	if n == 1 {
