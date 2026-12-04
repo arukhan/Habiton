@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
+import { BellRing, ChevronRight } from "lucide-react";
 import { request } from "@/lib/api";
 import { useHabiton } from "@/context/AppContext";
 
@@ -12,13 +14,6 @@ interface ReminderSettings {
   evening_time: string;
   timezone: string;
 }
-const defaultReminders: ReminderSettings = {
-  morning_enabled: false,
-  evening_enabled: false,
-  morning_time: "09:00",
-  evening_time: "20:30",
-  timezone: "Asia/Almaty",
-};
 function publicKeyBytes(base64url: string): ArrayBuffer {
   const base64 = base64url.replace(/-/g, "+").replace(/_/g, "/");
   const bytes = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
@@ -35,9 +30,7 @@ export function PushSettings() {
   const [subscribed, setSubscribed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
-  const [reminders, setReminders] = useState<ReminderSettings>(defaultReminders);
-  const [remindersLoaded, setRemindersLoaded] = useState(false);
-  const [savingReminders, setSavingReminders] = useState(false);
+  const [reminders, setReminders] = useState<ReminderSettings | null>(null);
   const [reminderMessage, setReminderMessage] = useState("");
 
   const userId = user?.id;
@@ -45,10 +38,11 @@ export function PushSettings() {
     let active = true;
     setSubscribed(false);
     setMessage("");
-    setRemindersLoaded(false);
+    setReminderMessage("");
+    setReminders(null);
     if (userId) {
       void request<ReminderSettings>("/notifications/settings")
-        .then((value) => { if (active) { setReminders(value); setRemindersLoaded(true); } })
+        .then((value) => { if (active) { setReminders(value); } })
         .catch(() => { if (active) setReminderMessage("Could not load reminder settings."); });
     }
     const available = typeof window !== "undefined" && window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
@@ -109,75 +103,82 @@ export function PushSettings() {
     } catch (e) { setMessage(e instanceof Error ? e.message : "Could not disable notifications"); }
     finally { setBusy(false); }
   }
-  async function test() {
-    setBusy(true); setMessage("");
-    try {
-      const reg = await registration();
-      const sub = await reg.pushManager.getSubscription();
-      if (!sub) throw new Error("Enable notifications first.");
-      await request("/push/test", { method: "POST", body: JSON.stringify({ endpoint: sub.endpoint }) });
-      setMessage("Test notification sent to the push service. Check your device notifications.");
-    } catch (e) { setMessage(e instanceof Error ? e.message : "Could not send test notification"); }
-    finally { setBusy(false); }
-  }
+return (
+  <section className="card" aria-label="Push notifications">
+    <p className="eyebrow">STAY ON TRACK</p>
+    <h2>Phone notifications</h2>
+    <p className="muted">
+      Control push notifications for this device.
+    </p>
 
-  async function saveReminders() {
-    setSavingReminders(true);
-    setReminderMessage("");
-    try {
-      const saved = await request<ReminderSettings>("/notifications/settings", {
-        method: "PATCH", body: JSON.stringify(reminders),
-      });
-      setReminders(saved);
-      setReminderMessage("Reminder settings saved. Messages will arrive around your chosen times.");
-    } catch (e) {
-      setReminderMessage(e instanceof Error ? e.message : "Could not save reminders.");
-    } finally { setSavingReminders(false); }
-  }
+    {!supported ? (
+      <p className="helper-text">
+        This browser cannot use Web Push here. Use HTTPS.
+        On iPhone, add Habiton to the Home Screen and open it there.
+      </p>
+    ) : !configured ? (
+      <p className="helper-text">
+        Push notifications are currently unavailable.
+      </p>
+    ) : (
+      <div className="form-stack">
+        <p className="helper-text">
+          Device status: {subscribed ? "Enabled" : "Disabled"}
+        </p>
 
-  return (
-    <section className="card" aria-label="Push notifications">
-      <p className="eyebrow">STAY ON TRACK</p>
-      <h2>Phone notifications</h2>
-      <p className="muted">Enable push alerts for this device and choose daily reminders.</p>
-      {!supported ? <p className="helper-text">This browser cannot use Web Push here. Use HTTPS. On iPhone, add Habiton to the Home Screen and open it there.</p>
-        : !configured ? <p className="helper-text">Push is not configured on the server yet. Add VAPID keys to Backend settings.</p>
-        : <div className="form-stack">
-          <p className="helper-text">Device status: {subscribed ? "Enabled" : "Disabled"}</p>
-          <div className="profile-actions">
-            <button type="button" className="btn-primary" disabled={busy} onClick={() => void (subscribed ? disable() : enable())}>{busy ? "Please wait…" : subscribed ? "Disable notifications" : "Enable notifications"}</button>
-            {subscribed && <button type="button" className="btn-outline" disabled={busy} onClick={() => void test()}>Send test notification</button>}
-          </div>
-        </div>}
-      {message && <p className="helper-text" role="status">{message}</p>}
-      {remindersLoaded && <div className="form-stack" style={{ marginTop: 20 }}>
-        <h3>Daily reminders</h3>
-        <p className="helper-text">Your habit schedule and streaks currently use Almaty time (UTC+5). Reminders are sent near your chosen time, not necessarily to the minute.</p>
-        <label className="confirm">
-          <input type="checkbox" checked={reminders.morning_enabled}
-            onChange={(event) => setReminders({ ...reminders, morning_enabled: event.target.checked })} />
-          Morning — today&apos;s planned habits
-        </label>
-        {reminders.morning_enabled && <label>Morning time
-          <input type="time" value={reminders.morning_time}
-            onChange={(event) => setReminders({ ...reminders, morning_time: event.target.value })} />
-        </label>}
-        <label className="confirm">
-          <input type="checkbox" checked={reminders.evening_enabled}
-            onChange={(event) => setReminders({ ...reminders, evening_enabled: event.target.checked })} />
-          Evening — unfinished habits only
-        </label>
-        {reminders.evening_enabled && <label>Evening time
-          <input type="time" value={reminders.evening_time}
-            onChange={(event) => setReminders({ ...reminders, evening_time: event.target.value })} />
-        </label>}
-        <button type="button" className="btn-primary" disabled={savingReminders || !subscribed}
-          onClick={() => void saveReminders()}>
-          {savingReminders ? "Saving…" : "Save reminder settings"}
-        </button>
-        {!subscribed && <p className="helper-text">Enable device notifications first to receive reminders here.</p>}
-        {reminderMessage && <p className="helper-text" role="status">{reminderMessage}</p>}
-      </div>}
-    </section>
-  );
+        <div className="profile-actions">
+          <button
+            type="button"
+            className="btn-primary"
+            disabled={busy}
+            onClick={() => void (subscribed ? disable() : enable())}
+          >
+            {busy
+              ? "Please wait…"
+              : subscribed
+                ? "Disable notifications"
+                : "Enable notifications"}
+          </button>
+        </div>
+      </div>
+    )}
+
+    {message && (
+      <p className="helper-text" role="status">
+        {message}
+      </p>
+    )}
+
+    <Link
+      className="reminder-summary-link"
+      href="/settings/reminders"
+      aria-label="Open daily reminder settings"
+    >
+      <span className="reminder-summary-icon">
+        <BellRing size={20} aria-hidden="true" />
+      </span>
+
+      <span className="reminder-summary-copy">
+        <strong>Daily reminders</strong>
+        <small>
+          {reminders
+            ? [
+                reminders.morning_enabled
+                  ? `Morning ${reminders.morning_time.slice(0, 5)}`
+                  : null,
+                reminders.evening_enabled
+                  ? `Evening ${reminders.evening_time.slice(0, 5)}`
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ") || "Reminders are off"
+            : reminderMessage || "Choose your reminder times"}
+        </small>
+      </span>
+
+      <ChevronRight size={20} aria-hidden="true" />
+    </Link>
+  </section>
+);
+
 }
