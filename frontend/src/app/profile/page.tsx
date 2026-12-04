@@ -10,6 +10,7 @@ import { createPortal } from "react-dom";
 import { Pencil, Check, X, LogOut, Palette, ChevronDown, Moon, Sun } from "lucide-react";
 import { Shell } from "@/components/Shell";
 import { Achievements } from "@/components/Achievements";
+import { PushSettings } from "@/components/PushSettings";
 import { PersonalRewardCard } from "@/components/PersonalRewardCard";
 import { useThemeSettings, type ThemeName } from "@/components/ThemeProvider";
 import { useHabiton } from "@/context/AppContext";
@@ -229,6 +230,8 @@ export default function Profile() {
       <div className="profile-xp-row"><span>{t("🌱 Complete a step-up")}</span><b>+10 XP</b></div>
       <p className="muted">{t("No leaderboards. Your only competition is yesterday.")}</p>
     </section>
+
+    <PushSettings />
 
     <section className="card theme-settings-card" aria-label={t("Appearance settings")}>
       <p className="eyebrow">{t("YOUR SPACE")}</p>
