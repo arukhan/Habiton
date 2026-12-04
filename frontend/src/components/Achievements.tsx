@@ -1,11 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import Image from "next/image";
-import { useEffect, useMemo, useState } from "react";
-import { Award, CalendarCheck, CheckCircle2, Crown, Flame, Footprints, Heart, LockKeyhole, ShieldCheck, Star, Target, TrendingUp, Trophy, X } from "lucide-react";
+import { useMemo } from "react";
+import { Award, CalendarCheck, CheckCircle2, Crown, Flame, Footprints, Heart, LockKeyhole, ShieldCheck, Star, Target, TrendingUp, Trophy } from "lucide-react";
 import { useLocale } from "@/context/LocaleContext";
-import { useHabiton } from "@/context/AppContext";
 import type { Achievements as AchievementProgress } from "@/types";
 
 const badges = [
@@ -32,8 +30,6 @@ type Props = {
 
 export function Achievements({ progress, mode = "summary" }: Props) {
   const { t } = useLocale();
-  const { user } = useHabiton();
-  const [newAward, setNewAward] = useState<AchievementId | null>(null);
 
   const unlocked = badges.filter((badge) => progress[badge.id]?.unlocked).length;
   const preview = useMemo(() => {
@@ -49,29 +45,6 @@ export function Achievements({ progress, mode = "summary" }: Props) {
   }, [progress]);
 
   const visible = mode === "full" ? badges : preview;
-
-  // First visit establishes a baseline. Later earned awards are announced once
-  // per account on this device. The server remains the source of truth.
-  useEffect(() => {
-    if (!user?.id) return;
-    const key = `habiton-achievements-seen:${user.id}`;
-    const current = badges.filter((badge) => progress[badge.id]?.unlocked).map((badge) => badge.id);
-    try {
-      const stored = window.localStorage.getItem(key);
-      if (stored !== null) {
-        const previous = JSON.parse(stored) as unknown;
-        if (Array.isArray(previous)) {
-          const earned = current.find((id) => !previous.includes(id));
-          if (earned) setNewAward(earned);
-        }
-      }
-      window.localStorage.setItem(key, JSON.stringify(current));
-    } catch {
-      // Storage can be disabled; achievements continue to work normally.
-    }
-  }, [progress, user?.id]);
-
-  const announced = badges.find((badge) => badge.id === newAward);
 
   return (
     <>
@@ -115,18 +88,6 @@ export function Achievements({ progress, mode = "summary" }: Props) {
           </Link>
         )}
       </section>
-      {announced && (
-        <div className="achievement-toast" role="status" aria-live="polite">
-          <Image className="achievement-toast-penguin" src="/images/penguin-success.png" width={52} height={52} alt="" />
-          <div>
-            <strong>{t("Achievement unlocked!")}</strong>
-            <span>{t(announced.title)}</span>
-          </div>
-          <button type="button" aria-label={t("Dismiss notification")} onClick={() => setNewAward(null)}>
-            <X size={16} aria-hidden="true" />
-          </button>
-        </div>
-      )}
     </>
   );
 }

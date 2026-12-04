@@ -1,0 +1,30 @@
+name: Habiton scheduled reminders
+
+on:
+  schedule:
+    # Every 15 minutes, offset from the top of the hour to reduce congestion.
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: habiton-reminders
+  cancel-in-progress: false
+
+jobs:
+  deliver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Trigger reminder dispatch
+        env:
+          CRON_URL: ${{ secrets.HABITON_CRON_URL }}
+          CRON_SECRET: ${{ secrets.HABITON_CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          test -n "$CRON_URL" && test -n "$CRON_SECRET" || { echo 'Missing reminder secrets'; exit 1; }
+          curl --silent --show-error --fail-with-body --max-time 210 \
+            --request POST -H "X-Cron-Secret: ${CRON_SECRET}" \
+            "$CRON_URL"

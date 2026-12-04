@@ -5,6 +5,20 @@ import { request } from "@/lib/api";
 import { useHabiton } from "@/context/AppContext";
 
 interface PushConfig { enabled: boolean; public_key?: string; }
+interface ReminderSettings {
+  morning_enabled: boolean;
+  evening_enabled: boolean;
+  morning_time: string;
+  evening_time: string;
+  timezone: string;
+}
+const defaultReminders: ReminderSettings = {
+  morning_enabled: false,
+  evening_enabled: false,
+  morning_time: "09:00",
+  evening_time: "20:30",
+  timezone: "Asia/Almaty",
+};
 function publicKeyBytes(base64url: string): ArrayBuffer {
   const base64 = base64url.replace(/-/g, "+").replace(/_/g, "/");
   const bytes = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
@@ -21,14 +35,25 @@ export function PushSettings() {
   const [subscribed, setSubscribed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [reminders, setReminders] = useState<ReminderSettings>(defaultReminders);
+  const [remindersLoaded, setRemindersLoaded] = useState(false);
+  const [savingReminders, setSavingReminders] = useState(false);
+  const [reminderMessage, setReminderMessage] = useState("");
 
+  const userId = user?.id;
   useEffect(() => {
     let active = true;
     setSubscribed(false);
     setMessage("");
+    setRemindersLoaded(false);
+    if (userId) {
+      void request<ReminderSettings>("/notifications/settings")
+        .then((value) => { if (active) { setReminders(value); setRemindersLoaded(true); } })
+        .catch(() => { if (active) setReminderMessage("Could not load reminder settings."); });
+    }
     const available = typeof window !== "undefined" && window.isSecureContext && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
     setSupported(available);
-    if (!available || !user) return;
+    if (!available || !userId) return;
     void (async () => {
       try {
         const cfg = await request<PushConfig>("/push/config");
@@ -49,7 +74,7 @@ export function PushSettings() {
       } catch { if (active) setMessage("Could not load push settings."); }
     })();
     return () => { active = false; };
-  }, [user?.id]);
+  }, [userId]);
 
   async function registration(): Promise<ServiceWorkerRegistration> {
     const reg = await navigator.serviceWorker.register("/push-sw.js", { scope: "/" });
@@ -96,11 +121,25 @@ export function PushSettings() {
     finally { setBusy(false); }
   }
 
+  async function saveReminders() {
+    setSavingReminders(true);
+    setReminderMessage("");
+    try {
+      const saved = await request<ReminderSettings>("/notifications/settings", {
+        method: "PATCH", body: JSON.stringify(reminders),
+      });
+      setReminders(saved);
+      setReminderMessage("Reminder settings saved. Messages will arrive around your chosen times.");
+    } catch (e) {
+      setReminderMessage(e instanceof Error ? e.message : "Could not save reminders.");
+    } finally { setSavingReminders(false); }
+  }
+
   return (
     <section className="card" aria-label="Push notifications">
       <p className="eyebrow">STAY ON TRACK</p>
       <h2>Phone notifications</h2>
-      <p className="muted">Enable push alerts for this device. Morning and evening reminders will be added next.</p>
+      <p className="muted">Enable push alerts for this device and choose daily reminders.</p>
       {!supported ? <p className="helper-text">This browser cannot use Web Push here. Use HTTPS. On iPhone, add Habiton to the Home Screen and open it there.</p>
         : !configured ? <p className="helper-text">Push is not configured on the server yet. Add VAPID keys to Backend settings.</p>
         : <div className="form-stack">
@@ -111,6 +150,34 @@ export function PushSettings() {
           </div>
         </div>}
       {message && <p className="helper-text" role="status">{message}</p>}
+      {remindersLoaded && <div className="form-stack" style={{ marginTop: 20 }}>
+        <h3>Daily reminders</h3>
+        <p className="helper-text">Your habit schedule and streaks currently use Almaty time (UTC+5). Reminders are sent near your chosen time, not necessarily to the minute.</p>
+        <label className="confirm">
+          <input type="checkbox" checked={reminders.morning_enabled}
+            onChange={(event) => setReminders({ ...reminders, morning_enabled: event.target.checked })} />
+          Morning — today&apos;s planned habits
+        </label>
+        {reminders.morning_enabled && <label>Morning time
+          <input type="time" value={reminders.morning_time}
+            onChange={(event) => setReminders({ ...reminders, morning_time: event.target.value })} />
+        </label>}
+        <label className="confirm">
+          <input type="checkbox" checked={reminders.evening_enabled}
+            onChange={(event) => setReminders({ ...reminders, evening_enabled: event.target.checked })} />
+          Evening — unfinished habits only
+        </label>
+        {reminders.evening_enabled && <label>Evening time
+          <input type="time" value={reminders.evening_time}
+            onChange={(event) => setReminders({ ...reminders, evening_time: event.target.value })} />
+        </label>}
+        <button type="button" className="btn-primary" disabled={savingReminders || !subscribed}
+          onClick={() => void saveReminders()}>
+          {savingReminders ? "Saving…" : "Save reminder settings"}
+        </button>
+        {!subscribed && <p className="helper-text">Enable device notifications first to receive reminders here.</p>}
+        {reminderMessage && <p className="helper-text" role="status">{reminderMessage}</p>}
+      </div>}
     </section>
   );
 }
