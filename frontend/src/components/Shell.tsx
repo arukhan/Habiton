@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation";
 import { useHabiton } from "@/context/AppContext";
 import { Navigation } from "./Navigation";
 import { Penguin } from "./Penguin";
+import { AchievementNotifier } from "./AchievementNotifier";
 
 interface ShellProps {
   children: React.ReactNode;
@@ -87,6 +88,7 @@ export function Shell({
 
         {/* Bottom Navigation */}
         {navigation && <Navigation />}
+        <AchievementNotifier />
       </div>
 
     </main>
