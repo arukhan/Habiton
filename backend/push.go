@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -143,7 +144,39 @@ func (a *App) pushTest(c *gin.Context) {
 		return
 	}
 	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	responseBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 2048))
+
+	if readErr != nil {
+		log.Printf("Web Push: failed to read response: %v", readErr)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var detail struct {
+			Reason  string `json:"reason"`
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+
+		_ = json.Unmarshal(responseBody, &detail)
+
+		reason := detail.Reason
+		if reason == "" {
+			reason = detail.Error
+		}
+		if reason == "" {
+			reason = detail.Message
+		}
+		if len(reason) > 150 {
+			reason = reason[:150]
+		}
+
+		log.Printf(
+			"Web Push rejected: status=%d reason=%q",
+			resp.StatusCode,
+			reason,
+		)
+	}
 	if resp.StatusCode == 404 || resp.StatusCode == 410 {
 		_, _ = a.DB.Exec(c.Request.Context(), `DELETE FROM push_subscriptions WHERE user_id=$1 AND endpoint=$2`, u.ID, body.Endpoint)
 		fail(c, 410, "Subscription expired. Enable notifications again")
