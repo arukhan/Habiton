@@ -76,15 +76,31 @@ func (a *App) saveReminderSettings(c *gin.Context) {
 
 // isReminderDue accepts a bounded lateness window (scheduled runners may be
 // delayed). A database unique constraint handles overlap between runs.
+
 func isReminderDue(now time.Time, clock string) bool {
 	if !validReminderTime(clock) {
 		return false
 	}
+
 	hour, _ := strconv.Atoi(clock[:2])
 	minute, _ := strconv.Atoi(clock[3:])
-	target := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, now.Location())
+
+	target := time.Date(
+		now.Year(),
+		now.Month(),
+		now.Day(),
+		hour,
+		minute,
+		0,
+		0,
+		now.Location(),
+	)
+
 	delay := now.Sub(target)
-	return delay >= 0 && delay < 50*time.Minute
+
+	// Allow delayed GitHub Actions and sleeping Render instances
+	// to catch up within 3 hours of the scheduled reminder.
+	return delay >= 0 && delay < 3*time.Hour
 }
 
 type reminderRecipient struct {
